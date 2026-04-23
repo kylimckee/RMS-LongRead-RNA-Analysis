@@ -137,3 +137,87 @@ The pipeline must be run using sbatch on the Biowulf cluster.
 cd /data/mckeeka/bulkRNA_LR_RMS/
 sbatch --time=00-04:00:00 --wrap="snakemake -s rawQC_pipeline.smk"
 ```
+## Create CutAdapt Pipeline Working Directory
+
+The CutAdapt pipeline requires a working directory where the FASTQ files can be accessed.
+
+```bash
+cd /data/mckeeka/bulkRNA_RMS/run_bulkRNA
+mkdir trimmed_FASTQ
+mkdir logs
+cd /data/mckeeka/bulkRNA_RMS/run_bulkRNA/logs
+mkdir logs_CutAdapt
+cd /data/mckeeka/bulkRNA_RMS
+```
+
+## Generate CutAdapt Pipeline Configuration
+
+This pipeline was generated to cut the adapters from the raw FASTQ files after sequencing.
+
+### Install CutAdapt Tools
+
+```bash
+cd /data/mckeeka/bulkRNA_RMS
+conda create -n CutAdapt -c bioconda snakemake cutadapt -y
+conda activate CutAdapt
+```
+
+### Create Snakemake CutAdapt Configuration File
+
+```bash
+nano CutAdapt_pipeline.smk
+
+# Add the following code to the configuration file:
+
+adapter = "AGATCGGAAGAG"         #Illumina Universal Adapter
+nextera = "CTGTCTCTTATACACATCT"  #Nextera transposase
+minimum_length = 15              #Decreased from the recommended 20 since I am interested in smORFs
+quality_trimming = "20,20"       #Recommended value
+overlap = 5                      #Recommended value
+threads = 4 
+
+SAMPLES = glob_wildcards("bulkRNA/{sample}.fastq.R1.gz").sample
+
+rule all:
+    input:
+        expand("run_bulkRNA/trimmed_FASTQ/{sample}.fastq.R1.trimmed.gz", sample=SAMPLES),
+        expand("run_bulkRNA/trimmed_FASTQ/{sample}.fastq.R2.trimmed.gz", sample=SAMPLES)
+
+rule cutadapt_pe:
+  input:
+    r1 = "bulkRNA/{sample}.fastq.R1.gz",
+    r2 = "bulkRNA/{sample}.fastq.R2.gz"
+  output:
+    r1 = "run_bulkRNA/trimmed_FASTQ/{sample}.fastq.R1.trimmed.gz",
+    r2 = "run_bulkRNA/trimmed_FASTQ/{sample}.fastq.R2.trimmed.gz"
+  log:
+    "run_bulkRNA/logs/logs_CutAdapt/{sample}.CutAdapt.log"
+  shell:
+    """
+    cutadapt \
+        -a {adapter} \
+        -A {adapter} \
+        -a {nextera} \
+        -A {nextera} \
+        -a "G{{10}}" \
+        -A "G{{10}}" \
+        -m {minimum_length} \
+        -q {quality_trimming} \
+        -O {overlap} \
+        --pair-filter=any \
+        --cores {threads} \
+        -o {output.r1} \
+        -p {output.r2} \
+        {input.r1} {input.r2} > {log} 2>&1
+    """
+
+```
+
+### Run CutAdapt Configuration File
+
+The pipeline must be run using sbatch on the Biowulf cluster.
+
+```bash
+cd /data/mckeeka/bulkRNA_RMS
+sbatch --cpus-per-task=4 --mem=16G --time=08:00:00 \--wrap "snakemake -s CutAdapt_pipeline.smk -j 4"
+```
