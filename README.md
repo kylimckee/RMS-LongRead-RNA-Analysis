@@ -137,87 +137,103 @@ The pipeline must be run using sbatch on the Biowulf cluster.
 cd /data/mckeeka/bulkRNA_LR_RMS/
 sbatch --time=00-04:00:00 --wrap="snakemake -s rawQC_pipeline.smk"
 ```
-## Create CutAdapt Pipeline Working Directory
+## Create IsoSeq Pipeline Working Directory
 
-The CutAdapt pipeline requires a working directory where the FASTQ files can be accessed.
+The IsoSeq pipeline requires a working directory where the FASTQ files can be accessed.
 
 ```bash
-cd /data/mckeeka/bulkRNA_RMS/run_bulkRNA
-mkdir trimmed_FASTQ
+cd /data/mckeeka/bulkRNA_LR_RMS/run_lrRNA
+mkdir IsoSeq_FASTQ
+cd /data/mckeeka/bulkRNA_LR_RMS/run_lrRNA/IsoSeq_FASTQ
+mkdir lima
+cd /data/mckeeka/bulkRNA_LR_RMS/run_lrRNA
 mkdir logs
-cd /data/mckeeka/bulkRNA_RMS/run_bulkRNA/logs
-mkdir logs_CutAdapt
-cd /data/mckeeka/bulkRNA_RMS
+cd /data/mckeeka/bulkRNA_LR_RMS/run_lrRNA/logs
+mkdir logs_IsoSeq
+cd /data/mckeeka/bulkRNA_LR_RMS
 ```
 
-## Generate CutAdapt Pipeline Configuration
+## Generate IsoSeq Pipeline Configuration
 
-This pipeline was generated to cut the adapters from the raw FASTQ files after sequencing.
+This pipeline was generated to remove the primers and poly A tails from the raw FASTQ files after sequencing.
 
-### Install CutAdapt Tools
+### Install IsoSeq Tools
 
 ```bash
-cd /data/mckeeka/bulkRNA_RMS
-conda create -n CutAdapt -c bioconda snakemake cutadapt -y
-conda activate CutAdapt
+cd /data/mckeeka/bulkRNA_LR_RMS
+conda create -n IsoSeq -c conda-forge -c bioconda snakemake lima isoseq samtools -y
+conda activate IsoSeq
 ```
 
 ### Create Snakemake CutAdapt Configuration File
 
 ```bash
-nano CutAdapt_pipeline.smk
+nano IsoSeq_pipeline.smk
 
 # Add the following code to the configuration file:
 
-adapter = "AGATCGGAAGAG"         #Illumina Universal Adapter
-nextera = "CTGTCTCTTATACACATCT"  #Nextera transposase
-minimum_length = 15              #Decreased from the recommended 20 since I am interested in smORFs
-quality_trimming = "20,20"       #Recommended value
-overlap = 5                      #Recommended value
-threads = 4 
-
-SAMPLES = glob_wildcards("bulkRNA/{sample}.fastq.R1.gz").sample
+SAMPLES = glob_wildcards("bulkRNA_LR/{sample}.hifi.fastq").sample
 
 rule all:
     input:
-        expand("run_bulkRNA/trimmed_FASTQ/{sample}.fastq.R1.trimmed.gz", sample=SAMPLES),
-        expand("run_bulkRNA/trimmed_FASTQ/{sample}.fastq.R2.trimmed.gz", sample=SAMPLES)
+        expand(f"run_lrRNA/IsoSeq_FASTQ/{{sample}}.flnc.fastq", sample=SAMPLES)
 
-rule cutadapt_pe:
-  input:
-    r1 = "bulkRNA/{sample}.fastq.R1.gz",
-    r2 = "bulkRNA/{sample}.fastq.R2.gz"
-  output:
-    r1 = "run_bulkRNA/trimmed_FASTQ/{sample}.fastq.R1.trimmed.gz",
-    r2 = "run_bulkRNA/trimmed_FASTQ/{sample}.fastq.R2.trimmed.gz"
-  log:
-    "run_bulkRNA/logs/logs_CutAdapt/{sample}.CutAdapt.log"
-  shell:
-    """
-    cutadapt \
-        -a {adapter} \
-        -A {adapter} \
-        -a {nextera} \
-        -A {nextera} \
-        -a "G{{10}}" \
-        -A "G{{10}}" \
-        -m {minimum_length} \
-        -q {quality_trimming} \
-        -O {overlap} \
-        --pair-filter=any \
-        --cores {threads} \
-        -o {output.r1} \
-        -p {output.r2} \
-        {input.r1} {input.r2} > {log} 2>&1
-    """
+rule make_primers:
+    output:
+        "reference/primers.fasta"
+    shell:
+        """
+        cat > {output} << 'EOF'
+>primer_5p
+AAGCAGTGGTATCAACGCAGAGTAC
+EOF
+        """
+
+rule lima:
+    input:
+        fq="bulkRNA_LR/{sample}.hifi.fastq",
+        primers="reference/primers.fasta"
+    output:
+        bam=f"run_lrRNA/IsoSeq_FASTQ/lima/{{sample}}.lima.bam"
+    log:
+        f"run_lrRNA/logs/logs_IsoSeq/{{sample}}.lima.log"
+    threads: 8
+    shell:
+        """
+        lima --isoseq -j {threads} {input.fq} {input.primers} {output.bam} > {log} 2>&1
+        """
+
+rule refine:
+    input:
+        bam=f"run_lrRNA/IsoSeq_FASTQ/lima/{{sample}}.lima.bam",
+        primers="reference/primers.fasta"
+    output:
+        bam=f"run_lrRNA/IsoSeq_FASTQ/{{sample}}.flnc.bam"
+    log:
+        f"run_lrRNA/logs/logs_IsoSeq/{{sample}}.refine.log"
+    threads: 4
+    shell:
+        """
+        isoseq refine {input.bam} {input.primers} {output.bam} --require-polya > {log} 2>&1
+        """
+
+rule bam_to_fastq:
+    input:
+        f"run_lrRNA/IsoSeq_FASTQ/{{sample}}.flnc.bam"
+    output:
+        f"run_lrRNA/IsoSeq_FASTQ/{{sample}}.flnc.fastq"
+    shell:
+        """
+        samtools fastq {input} > {output}
+        """
 
 ```
 
-### Run CutAdapt Configuration File
+### Run IsoSeq Configuration File
 
 The pipeline must be run using sbatch on the Biowulf cluster.
 
 ```bash
-cd /data/mckeeka/bulkRNA_RMS
-sbatch --cpus-per-task=4 --mem=16G --time=08:00:00 \--wrap "snakemake -s CutAdapt_pipeline.smk -j 4"
+cd /data/mckeeka/bulkRNA_LR_RMS
+sbatch --cpus-per-task=8 --mem=16G --time=08:00:00 --wrap "snakemake -s IsoSeq_pipeline.smk -j 8"
 ```
